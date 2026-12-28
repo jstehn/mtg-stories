@@ -161,7 +161,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument(
         "--dest",
         required=True,
-        help="Destination ingest directory (e.g. /ingest or /mnt/nas/media/calibre-import)",
+        help="Destination ingest directory (e.g. /ingest or /path/to/calibre-ingest)",
     )
     p_pub.add_argument(
         "--state",

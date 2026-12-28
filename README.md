@@ -12,7 +12,7 @@ Build Calibre-ready EPUBs from [`polarkac/MTG-Stories`](https://github.com/polar
 ## Setup (NixOS / direnv)
 
 ```bash
-cd ~/Projects/mtg-stories
+cd mtg-stories
 direnv allow
 ```
 
@@ -58,10 +58,10 @@ python -m mtg_stories build --guides-only
 
 ```bash
 # Sync upstream, build only new/changed sets & guides, and atomically drop into ingest dir
-python -m mtg_stories publish --sync --dest /mnt/nas/media/calibre-import --state state.json
+python -m mtg_stories publish --sync --dest /path/to/calibre-ingest --state state.json
 
 # Preview what would be published without writing
-python -m mtg_stories publish --dest /mnt/nas/media/calibre-import --state state.json --dry-run
+python -m mtg_stories publish --dest /path/to/calibre-ingest --state state.json --dry-run
 ```
 
 ### Docker / Homelab
