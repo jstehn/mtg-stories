@@ -6,6 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from mtg_stories.audio import DEFAULT_RSS_URL, publish_audiobooks
 from mtg_stories.epub import build_guide_epub, build_set_epub
 from mtg_stories.parser import discover_guides, discover_sets
 from mtg_stories.publish import publish_changed
@@ -96,6 +97,22 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         state_path=Path(args.state),
         include_images=not args.no_images,
         include_guides=not args.no_guides,
+        force=args.force,
+        dry_run=args.dry_run,
+    )
+    return 0
+
+
+def _cmd_audiobooks(args: argparse.Namespace) -> int:
+    upstream = Path(args.upstream)
+    publish_audiobooks(
+        dest_dir=Path(args.dest),
+        state_path=Path(args.state),
+        upstream_dir=upstream if upstream.exists() else None,
+        rss_url=args.rss_url,
+        include_extras=args.include_extras,
+        set_filters=args.set,
+        bitrate=args.bitrate,
         force=args.force,
         dry_run=args.dry_run,
     )
@@ -194,6 +211,52 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print what would be published without writing EPUBs or updating state",
     )
     p_pub.set_defaults(func=_cmd_publish)
+
+    p_aud = sub.add_parser(
+        "audiobooks",
+        help="Fetch official WotC Magic Story Podcast RSS and build chaptered .m4b audiobooks per set",
+    )
+    p_aud.add_argument(
+        "--dest",
+        required=True,
+        help="Destination Audiobookshelf library root (e.g. /audiobooks)",
+    )
+    p_aud.add_argument(
+        "--state",
+        default="state.json",
+        help="Path to JSON state file tracking published hashes (default: ./state.json)",
+    )
+    p_aud.add_argument(
+        "--rss-url",
+        default=DEFAULT_RSS_URL,
+        help="Podcast RSS feed URL (default: official WotC Magic Story Podcast)",
+    )
+    p_aud.add_argument(
+        "--set",
+        action="append",
+        help="Filter sets by chronological number or name substring (repeatable)",
+    )
+    p_aud.add_argument(
+        "--include-extras",
+        action="store_true",
+        help="Include recap episodes, MagicCon panels, and non-story specials",
+    )
+    p_aud.add_argument(
+        "--bitrate",
+        default="96k",
+        help="AAC bitrate for generated .m4b files (default: 96k)",
+    )
+    p_aud.add_argument(
+        "--force",
+        action="store_true",
+        help="Rebuild all matching sets regardless of state.json",
+    )
+    p_aud.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print what would be built without downloading or encoding",
+    )
+    p_aud.set_defaults(func=_cmd_audiobooks)
 
     return parser
 

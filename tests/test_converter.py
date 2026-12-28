@@ -128,3 +128,50 @@ def test_publish_incremental_state(tmp_path: Path) -> None:
     pub, skip = publish_changed(upstream_dir=upstream, dest_dir=ingest, state_path=state)
     assert (pub, skip) == (1, 0)
     assert (ingest / "001 - Test Set.epub").exists()
+
+
+def test_parse_rss_audiobooks_and_author_enrichment(tmp_path: Path) -> None:
+    from mtg_stories.audio import parse_rss_audiobooks
+
+    upstream = tmp_path / "upstream"
+    stories = upstream / "stories"
+    set_dir = stories / "055 - Murders at Karlov Manor"
+    set_dir.mkdir(parents=True)
+    (set_dir / "001_Ghosts.typ").write_text(
+        '#show: doc => conf("Ghosts", set_name: "Murders at Karlov Manor", author: "Seanan McGuire", doc)\n\nHi.\n',
+        encoding="utf-8",
+    )
+    (stories / "055_Murders at Karlov Manor.typ").write_text(
+        '#show: doc => conf("Murders at Karlov Manor", doc)\n#include "./055 - Murders at Karlov Manor/001_Ghosts.typ"\n',
+        encoding="utf-8",
+    )
+
+    rss_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>The Magic Story Podcast</title>
+    <itunes:image href="https://example.com/channel.jpg"/>
+    <item>
+      <title>Murders at Karlov Manor | #52: Ghosts of Our Past Recap</title>
+      <guid>g-recap</guid>
+      <enclosure url="https://example.com/52.mp3" type="audio/mpeg"/>
+    </item>
+    <item>
+      <title>Murders at Karlov Manor | #51: Ghosts of Our Past Full Audio Story</title>
+      <guid>g-story</guid>
+      <pubDate>Mon, 08 Jan 2024 12:00:00 +0000</pubDate>
+      <enclosure url="https://example.com/51.mp3" type="audio/mpeg"/>
+      <itunes:image href="https://example.com/ep.jpg"/>
+    </item>
+  </channel>
+</rss>
+"""
+    books = parse_rss_audiobooks(rss_xml, upstream_dir=upstream, include_extras=False)
+    assert len(books) == 1
+    b = books[0]
+    assert b.name == "Murders at Karlov Manor"
+    assert b.series_index == 55
+    assert b.authors == ["Seanan McGuire"]
+    assert len(b.episodes) == 1
+    assert b.episodes[0].chapter_title == "Ghosts of Our Past"
+    assert b.cover_url == "https://example.com/ep.jpg"

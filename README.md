@@ -64,6 +64,17 @@ python -m mtg_stories publish --sync --dest /path/to/calibre-ingest --state stat
 python -m mtg_stories publish --dest /path/to/calibre-ingest --state state.json --dry-run
 ```
 
+### 5. Build chaptered `.m4b` audiobooks for Audiobookshelf
+
+Fetches official audio readings from *The Magic Story Podcast* RSS feed, matches each set against `upstream/` for chronological numbering and story authors, filters out recap/panel extras by default, and compiles one chaptered `.m4b` per set (requires `ffmpeg`):
+
+```bash
+python -m mtg_stories audiobooks --dest /path/to/audiobooks --state state.json
+
+# Preview without downloading/encoding
+python -m mtg_stories audiobooks --dest /path/to/audiobooks --state state.json --dry-run
+```
+
 ### Docker / Homelab
 
 Pushing to `main` builds `ghcr.io/jstehn/mtg-stories:latest` via GitHub Actions. On the Docker host, Ofelia runs `mtg-stories --upstream /data/upstream publish --sync --dest /ingest --state /data/state.json` weekly.

@@ -19,6 +19,7 @@
           packages = with pkgs; [
             python
             git
+            ffmpeg-headless
           ];
 
           PYTHONPATH = "src";
