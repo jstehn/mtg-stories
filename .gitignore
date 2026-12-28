@@ -1,0 +1,16 @@
+# Upstream checkout (synced from polarkac/MTG-Stories without PDFs)
+upstream/
+
+# Generated EPUBs
+dist/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# Direnv / Nix
+.direnv/
+result

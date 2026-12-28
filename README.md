@@ -1,0 +1,61 @@
+# mtg-stories
+
+Build Calibre-ready EPUBs from [`polarkac/MTG-Stories`](https://github.com/polarkac/MTG-Stories) without downloading ~2.5 GB of pre-compiled PDFs.
+
+## Features
+
+- **Lightweight upstream sync**: Uses a shallow, blobless sparse git checkout (`--depth 1 --filter=blob:none`) that skips `*.pdf` files, keeping only `.typ` sources and artwork.
+- **One EPUB per set**: Compiles each MTG set into a single EPUB with every episode as a chapter, plus Planeswalker's Guides.
+- **Calibre-ready metadata**: Populates EPUB 3 `belongs-to-collection` + `group-position` and EPUB 2 `calibre:series` / `calibre:series_index` for chronological sorting in Calibre, along with authors, publication dates, tags, and cover artwork.
+- **Optional text-only mode**: Pass `--no-images` to omit embedded artwork and covers.
+
+## Setup (NixOS / direnv)
+
+```bash
+cd ~/Projects/mtg-stories
+direnv allow
+```
+
+Or run directly inside a Nix devshell:
+
+```bash
+nix develop
+```
+
+## Usage
+
+### 1. Sync upstream sources (skips PDFs)
+
+```bash
+python -m mtg_stories sync
+# Optional: skip images too
+python -m mtg_stories sync --no-images
+```
+
+### 2. List available sets & Planeswalker's Guides
+
+```bash
+python -m mtg_stories list
+```
+
+### 3. Build EPUBs for Calibre
+
+```bash
+# Build all story sets + Planeswalker's Guides into ./dist/
+python -m mtg_stories build
+
+# Build specific sets by chronological number or name substring
+python -m mtg_stories build --set 1 --set Strixhaven --set Bloomburrow
+
+# Build text-only EPUBs (no embedded artwork)
+python -m mtg_stories build --no-images
+
+# Build only Planeswalker's Guides
+python -m mtg_stories build --guides-only
+```
+
+### Importing into Calibre
+
+In Calibre, choose **Add books -> Add from folders and sub-folders** and select `dist/` (or `dist/stories/` and `dist/guides/`). Calibre will automatically group books into:
+- Series: **Magic: The Gathering Story** (indexed chronologically `1..N`)
+- Series: **Magic: The Gathering — Planeswalker's Guides** (indexed `1..N`)

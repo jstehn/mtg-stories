@@ -1,0 +1,88 @@
+"""Tests for Typst parsing and EPUB generation."""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+from mtg_stories.epub import build_set_epub
+from mtg_stories.parser import StorySet, parse_story_file
+
+
+def test_parse_story_markup_and_metadata(tmp_path: Path) -> None:
+    img_dir = tmp_path / "001_Sample"
+    img_dir.mkdir()
+    img_file = img_dir / "01.jpg"
+    img_file.write_bytes(b"\xff\xd8\xff\xe0dummyjpeg")
+
+    typ_file = tmp_path / "001_Sample.typ"
+    typ_file.write_text(
+        """#import "@local/mtgstory:0.2.0": conf
+#show: doc => conf(
+    "Sample Episode",
+    set_name: "Test Set",
+    story_date: datetime(day: 27, month: 06, year: 2012),
+    author: "Jane Doe",
+    doc
+)
+
+#figure(image("001_Sample/01.jpg", height: 40%), caption: [Art by Artist], supplement: none, numbering: none)
+
+Hello #emph[world] and #strong[bold] and #strike[#emph[crossed]].
+
+#emph["An unmatched quote inside emph.]
+
+#letter_block(border: true)[
+Dear Planeswalker,
+
+Signed, Jace.
+]
+
+== Revision 1 <rev1>
+
+#jump("rev1", emph[>Start over.], "Revision 1")
+""",
+        encoding="utf-8",
+    )
+
+    doc = parse_story_file(typ_file, include_images=True)
+    assert doc.title == "Sample Episode"
+    assert doc.set_name == "Test Set"
+    assert doc.author == "Jane Doe"
+    assert doc.story_date is not None and doc.story_date.isoformat() == "2012-06-27"
+    assert len(doc.images) == 1
+    assert "<em>world</em>" in doc.body_xhtml
+    assert "<strong>bold</strong>" in doc.body_xhtml
+    assert "<del><em>crossed</em></del>" in doc.body_xhtml
+    assert "<em>&quot;An unmatched quote inside emph.</em>" in doc.body_xhtml
+    assert 'class="letter-block letter-block-bordered"' in doc.body_xhtml
+    assert 'id="rev1"' in doc.body_xhtml
+    assert 'href="#rev1"' in doc.body_xhtml
+
+    # Build EPUB and verify structure & Calibre metadata
+    story_set = StorySet(index=42, name="Test Set", source_path=typ_file, episode_paths=[typ_file])
+    epub_path = build_set_epub(story_set, tmp_path / "out", include_images=True)
+    assert epub_path.exists()
+
+    with zipfile.ZipFile(epub_path, "r") as zf:
+        names = zf.namelist()
+        assert names[0] == "mimetype"
+        assert zf.getinfo("mimetype").compress_type == zipfile.ZIP_STORED
+        assert zf.read("mimetype") == b"application/epub+zip"
+        assert "OEBPS/content.opf" in names
+        assert "OEBPS/cover.xhtml" in names
+        assert "OEBPS/images/img-0001.jpg" in names
+
+        opf_xml = zf.read("OEBPS/content.opf").decode("utf-8")
+        assert 'name="calibre:series" content="Magic: The Gathering Story"' in opf_xml
+        assert 'name="calibre:series_index" content="42"' in opf_xml
+        assert 'properties="cover-image"' in opf_xml
+        ET.fromstring(opf_xml.encode("utf-8"))
+
+    # Verify --no-images omits images and cover
+    epub_no_img = build_set_epub(story_set, tmp_path / "out_no_img", include_images=False)
+    with zipfile.ZipFile(epub_no_img, "r") as zf:
+        names = zf.namelist()
+        assert "OEBPS/cover.xhtml" not in names
+        assert not any(n.startswith("OEBPS/images/") for n in names)

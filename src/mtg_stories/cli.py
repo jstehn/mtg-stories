@@ -1,0 +1,149 @@
+"""Command-line interface for mtg-stories."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from mtg_stories.epub import build_guide_epub, build_set_epub
+from mtg_stories.parser import discover_guides, discover_sets
+from mtg_stories.sync import sync_upstream
+
+
+def _match_filter(index: int, name: str, filters: list[str]) -> bool:
+    for f in filters:
+        f_stripped = f.strip()
+        if f_stripped.isdigit():
+            if int(f_stripped) == index:
+                return True
+        elif f_stripped.lower() in name.lower():
+            return True
+    return False
+
+
+def _cmd_sync(args: argparse.Namespace) -> int:
+    sync_upstream(Path(args.upstream), include_images=not args.no_images)
+    return 0
+
+
+def _cmd_list(args: argparse.Namespace) -> int:
+    upstream = Path(args.upstream)
+    sets = discover_sets(upstream)
+    guides = discover_guides(upstream)
+    if not sets and not guides:
+        print(f"No stories found in {upstream}. Run `mtg-stories sync` first.", file=sys.stderr)
+        return 1
+
+    print(f"Story Sets ({len(sets)}):")
+    for s in sets:
+        print(f"  {s.index:03d}  {s.name} ({len(s.episode_paths)} episodes)")
+
+    if guides:
+        print(f"\nPlaneswalker's Guides ({len(guides)}):")
+        for g in guides:
+            print(f"  {g.index:03d}  {g.name}")
+    return 0
+
+
+def _cmd_build(args: argparse.Namespace) -> int:
+    upstream = Path(args.upstream)
+    out_root = Path(args.output)
+    include_images = not args.no_images
+
+    sets = discover_sets(upstream)
+    guides = discover_guides(upstream)
+    if not sets and not guides:
+        print(f"No stories found in {upstream}. Run `mtg-stories sync` first.", file=sys.stderr)
+        return 1
+
+    built = 0
+
+    if not args.guides_only:
+        selected_sets = (
+            [s for s in sets if _match_filter(s.index, s.name, args.set)]
+            if args.set
+            else sets
+        )
+        stories_out = out_root / "stories"
+        for s in selected_sets:
+            epub_path = build_set_epub(s, stories_out, include_images=include_images)
+            size_kb = epub_path.stat().st_size / 1024
+            print(f"[set {s.index:03d}] {epub_path.name} ({len(s.episode_paths)} ch, {size_kb:.0f} KB)")
+            built += 1
+
+    if not args.no_guides and (args.guides_only or not args.set):
+        guides_out = out_root / "guides"
+        for g in guides:
+            epub_path = build_guide_epub(g, guides_out, include_images=include_images)
+            size_kb = epub_path.stat().st_size / 1024
+            print(f"[guide {g.index:03d}] {epub_path.name} ({size_kb:.0f} KB)")
+            built += 1
+
+    print(f"\nBuilt {built} EPUB(s) in {out_root.resolve()}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="mtg-stories",
+        description="Sync polarkac/MTG-Stories (without PDFs) and build Calibre-ready EPUBs.",
+    )
+    parser.add_argument(
+        "--upstream",
+        default="upstream",
+        help="Path to local polarkac/MTG-Stories checkout (default: ./upstream)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_sync = sub.add_parser("sync", help="Clone or update upstream .typ sources and artwork (skips *.pdf)")
+    p_sync.add_argument(
+        "--no-images",
+        action="store_true",
+        help="Skip downloading image files too (text-only sync)",
+    )
+    p_sync.set_defaults(func=_cmd_sync)
+
+    p_list = sub.add_parser("list", help="List available story sets and Planeswalker's Guides")
+    p_list.set_defaults(func=_cmd_list)
+
+    p_build = sub.add_parser("build", help="Generate Calibre-ready EPUB files")
+    p_build.add_argument(
+        "--set",
+        action="append",
+        help="Filter sets by chronological number or name substring (repeatable)",
+    )
+    p_build.add_argument(
+        "--no-images",
+        action="store_true",
+        help="Omit embedded artwork and covers for lightweight text-only EPUBs",
+    )
+    p_build.add_argument(
+        "--no-guides",
+        action="store_true",
+        help="Skip building Planeswalker's Guides",
+    )
+    p_build.add_argument(
+        "--guides-only",
+        action="store_true",
+        help="Only build Planeswalker's Guides",
+    )
+    p_build.add_argument(
+        "-o",
+        "--output",
+        default="dist",
+        help="Output directory for generated EPUBs (default: ./dist)",
+    )
+    p_build.set_defaults(func=_cmd_build)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
