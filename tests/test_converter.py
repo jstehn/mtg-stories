@@ -86,3 +86,45 @@ Signed, Jace.
         names = zf.namelist()
         assert "OEBPS/cover.xhtml" not in names
         assert not any(n.startswith("OEBPS/images/") for n in names)
+
+
+def test_publish_incremental_state(tmp_path: Path) -> None:
+    from mtg_stories.publish import publish_changed
+
+    upstream = tmp_path / "upstream"
+    stories = upstream / "stories"
+    set_dir = stories / "001 - Test Set"
+    set_dir.mkdir(parents=True)
+
+    ep = set_dir / "001_Ep1.typ"
+    ep.write_text(
+        '#show: doc => conf("Ep 1", set_name: "Test Set", author: "A", doc)\n\nHello.\n',
+        encoding="utf-8",
+    )
+    (stories / "001_Test Set.typ").write_text(
+        '#show: doc => conf("Test Set", doc)\n#include "./001 - Test Set/001_Ep1.typ"\n',
+        encoding="utf-8",
+    )
+
+    ingest = tmp_path / "ingest"
+    state = tmp_path / "state.json"
+
+    # First publish builds and drops 1 EPUB
+    pub, skip = publish_changed(upstream_dir=upstream, dest_dir=ingest, state_path=state)
+    assert (pub, skip) == (1, 0)
+    assert (ingest / "001 - Test Set.epub").exists()
+
+    # Simulate CWA deleting the ingested file; second run should skip unchanged set
+    (ingest / "001 - Test Set.epub").unlink()
+    pub, skip = publish_changed(upstream_dir=upstream, dest_dir=ingest, state_path=state)
+    assert (pub, skip) == (0, 1)
+    assert not (ingest / "001 - Test Set.epub").exists()
+
+    # Modify story content; third run should republish
+    ep.write_text(
+        '#show: doc => conf("Ep 1", set_name: "Test Set", author: "A", doc)\n\nUpdated!\n',
+        encoding="utf-8",
+    )
+    pub, skip = publish_changed(upstream_dir=upstream, dest_dir=ingest, state_path=state)
+    assert (pub, skip) == (1, 0)
+    assert (ingest / "001 - Test Set.epub").exists()

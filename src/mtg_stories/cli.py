@@ -8,6 +8,7 @@ from pathlib import Path
 
 from mtg_stories.epub import build_guide_epub, build_set_epub
 from mtg_stories.parser import discover_guides, discover_sets
+from mtg_stories.publish import publish_changed
 from mtg_stories.sync import sync_upstream
 
 
@@ -84,6 +85,23 @@ def _cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_publish(args: argparse.Namespace) -> int:
+    upstream = Path(args.upstream)
+    if args.sync:
+        sync_upstream(upstream, include_images=not args.no_images)
+
+    publish_changed(
+        upstream_dir=upstream,
+        dest_dir=Path(args.dest),
+        state_path=Path(args.state),
+        include_images=not args.no_images,
+        include_guides=not args.no_guides,
+        force=args.force,
+        dry_run=args.dry_run,
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mtg-stories",
@@ -135,6 +153,47 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output directory for generated EPUBs (default: ./dist)",
     )
     p_build.set_defaults(func=_cmd_build)
+
+    p_pub = sub.add_parser(
+        "publish",
+        help="Build and atomically drop only new/changed EPUBs into a Calibre ingest folder",
+    )
+    p_pub.add_argument(
+        "--dest",
+        required=True,
+        help="Destination ingest directory (e.g. /ingest or /mnt/nas/media/calibre-import)",
+    )
+    p_pub.add_argument(
+        "--state",
+        default="state.json",
+        help="Path to JSON state file tracking published hashes (default: ./state.json)",
+    )
+    p_pub.add_argument(
+        "--sync",
+        action="store_true",
+        help="Sync upstream polarkac/MTG-Stories before checking for changes",
+    )
+    p_pub.add_argument(
+        "--no-images",
+        action="store_true",
+        help="Omit embedded artwork and covers",
+    )
+    p_pub.add_argument(
+        "--no-guides",
+        action="store_true",
+        help="Skip Planeswalker's Guides",
+    )
+    p_pub.add_argument(
+        "--force",
+        action="store_true",
+        help="Republish all sets/guides regardless of state.json",
+    )
+    p_pub.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print what would be published without writing EPUBs or updating state",
+    )
+    p_pub.set_defaults(func=_cmd_publish)
 
     return parser
 

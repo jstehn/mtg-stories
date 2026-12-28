@@ -54,6 +54,26 @@ python -m mtg_stories build --no-images
 python -m mtg_stories build --guides-only
 ```
 
+### 4. Incremental publish to Calibre-Web Automated ingest
+
+```bash
+# Sync upstream, build only new/changed sets & guides, and atomically drop into ingest dir
+python -m mtg_stories publish --sync --dest /mnt/nas/media/calibre-import --state state.json
+
+# Preview what would be published without writing
+python -m mtg_stories publish --dest /mnt/nas/media/calibre-import --state state.json --dry-run
+```
+
+### Docker / Homelab
+
+Pushing to `main` builds `ghcr.io/jstehn/mtg-stories:latest` via GitHub Actions. On the Docker host, Ofelia runs `mtg-stories --upstream /data/upstream publish --sync --dest /ingest --state /data/state.json` weekly.
+
+To trigger an immediate run on the Docker host:
+
+```bash
+docker exec mtg-stories mtg-stories --upstream /data/upstream publish --sync --dest /ingest --state /data/state.json
+```
+
 ### Importing into Calibre
 
 In Calibre, choose **Add books -> Add from folders and sub-folders** and select `dist/` (or `dist/stories/` and `dist/guides/`). Calibre will automatically group books into:
