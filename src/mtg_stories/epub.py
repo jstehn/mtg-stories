@@ -424,6 +424,26 @@ def _build_epub_archive(
     for ch_id, _, _, _ in chapters:
         spine_lines.append(f'    <itemref idref="{ch_id}"/>')
 
+    # Build a clean book summary for dc:description
+    ep_titles = [d.title for d in documents]
+    if len(documents) > 1:
+        summary_parts = [
+            f"Official Magic: The Gathering fiction for {book_title}",
+        ]
+        if date_span:
+            summary_parts[0] += f" ({date_span})"
+        summary_parts[0] += f", collecting {len(documents)} episodes."
+        summary_parts.append(
+            "Episodes: " + " • ".join(f"{i}. {t}" for i, t in enumerate(ep_titles, start=1))
+        )
+        description_text = "\n\n".join(summary_parts)
+    else:
+        summary = f"Official Magic: The Gathering lore: {book_title}"
+        if date_span:
+            summary += f" ({date_span})"
+        summary += "."
+        description_text = summary
+
     content_opf = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">\n'
@@ -434,7 +454,8 @@ def _build_epub_archive(
         + "\n"
         "    <dc:language>en</dc:language>\n"
         f"    <dc:date>{pub_date.isoformat()}</dc:date>\n"
-        "    <dc:publisher>Wizards of the Coast (via polarkac/MTG-Stories)</dc:publisher>\n"
+        "    <dc:publisher>Wizards of the Coast</dc:publisher>\n"
+        f"    <dc:description>{html.escape(description_text)}</dc:description>\n"
         + "\n".join(subject_lines)
         + "\n"
         f'    <meta property="dcterms:modified">{modified_iso}</meta>\n'

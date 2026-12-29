@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import email.utils
 import hashlib
+import html
 import json
 import os
 import re
@@ -22,7 +23,7 @@ from mtg_stories.epub import _sanitize_filename
 from mtg_stories.parser import StorySet, discover_sets, parse_story_file
 
 DEFAULT_RSS_URL = "https://feeds.transistor.fm/the-magic-the-gathering-story-podcast"
-AUDIO_FORMAT_VERSION = "2"
+AUDIO_FORMAT_VERSION = "3"
 ITUNES_NS = {"itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd"}
 
 # Non-story podcast extras (recaps, MagicCon panels, promo behind-the-scenes)
@@ -56,6 +57,7 @@ class AudioEpisode:
     audio_url: str
     pub_date: dt.date | None
     image_url: str | None
+    summary: str = ""
 
 
 @dataclass
@@ -83,6 +85,23 @@ def _clean_chapter_title(rest: str) -> str:
     cleaned = re.sub(r"^#\d+\s*:\s*", "", rest).strip()
     cleaned = re.sub(r"\s+Full Audio Story$", "", cleaned, flags=re.IGNORECASE).strip()
     return cleaned or rest.strip()
+
+
+def _clean_episode_summary(raw_desc: str | None) -> str:
+    """Strip HTML tags and podcast boilerplate ('Read the Story:', 'Edited by ...') from RSS description."""
+    if not raw_desc:
+        return ""
+    text = re.sub(r"<[^>]+>", " ", raw_desc)
+    text = html.unescape(text).replace("\xa0", " ")
+    # Drop trailing boilerplate added to podcast show notes
+    text = re.split(
+        r"\b(?:Read the Story|Edited by|Sound Design|Produced by|Music by|Follow us|Subscribe)\b",
+        text,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    text = re.sub(r"\s+", " ", text).strip(" \t\r\n-–—•")
+    return text
 
 
 def _parse_pub_date(raw: str | None) -> dt.date | None:
@@ -169,6 +188,7 @@ def parse_rss_audiobooks(
             audio_url=enc.attrib["url"].strip(),
             pub_date=_parse_pub_date(item.findtext("pubDate")),
             image_url=img_url,
+            summary=_clean_episode_summary(item.findtext("description")),
         )
         if prefix not in grouped:
             order.append(prefix)
@@ -243,6 +263,33 @@ def _escape_ffmeta(value: str) -> str:
     )
 
 
+def _build_audiobook_description(book: AudiobookSet) -> str:
+    """Build a readable audiobook summary from set metadata and episode synopses."""
+    dates = [e.pub_date for e in book.episodes if e.pub_date is not None]
+    date_span = ""
+    if dates:
+        d_min, d_max = min(dates), max(dates)
+        if d_min.strftime("%B %Y") == d_max.strftime("%B %Y"):
+            date_span = d_min.strftime("%B %Y")
+        else:
+            date_span = f"{d_min.strftime('%B %Y')} – {d_max.strftime('%B %Y')}"
+
+    lead = f"Official Magic: The Gathering audio fiction for {book.name}"
+    if date_span:
+        lead += f" ({date_span})"
+    lead += f", narrated across {len(book.episodes)} chapters."
+
+    parts = [lead]
+    # Include the first episode's cleaned blurb as a hook if available
+    first_blurb = next((e.summary for e in book.episodes if e.summary), "")
+    if first_blurb:
+        parts.append(first_blurb)
+
+    ch_list = " • ".join(f"{i}. {e.chapter_title}" for i, e in enumerate(book.episodes, start=1))
+    parts.append(f"Chapters: {ch_list}")
+    return "\n\n".join(parts)
+
+
 def _write_ffmetadata(
     meta_path: Path,
     *,
@@ -253,17 +300,20 @@ def _write_ffmetadata(
     dates = [e.pub_date for e in book.episodes if e.pub_date is not None]
     year = str(min(dates).year) if dates else str(dt.date.today().year)
     authors_str = ", ".join(book.authors)
+    description = _build_audiobook_description(book)
 
     lines = [
         ";FFMETADATA1",
         f"title={_escape_ffmeta(book.name)}",
         f"album={_escape_ffmeta(book.name)}",
         f"artist={_escape_ffmeta(authors_str)}",
-        "album_artist=Wizards of the Coast",
+        f"album_artist={_escape_ffmeta(authors_str)}",
+        "publisher=Wizards of the Coast",
         f"date={year}",
         "genre=Fantasy",
         f"grouping={_escape_ffmeta(series_name)}",
-        "comment=Official Magic: The Gathering Story audio (The Magic Story Podcast)",
+        f"description={_escape_ffmeta(description)}",
+        f"comment={_escape_ffmeta(description)}",
     ]
     for ch_title, start_ms, end_ms in chapters:
         lines.extend(
@@ -276,6 +326,37 @@ def _write_ffmetadata(
             ]
         )
     meta_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_abs_metadata_json(
+    dest_path: Path,
+    *,
+    book: AudiobookSet,
+    series_display_name: str = "Magic: The Gathering Story",
+) -> None:
+    """Write Audiobookshelf-native metadata.json sidecar alongside the .m4b."""
+    dates = [e.pub_date for e in book.episodes if e.pub_date is not None]
+    year = str(min(dates).year) if dates else str(dt.date.today().year)
+    series_entry = (
+        f"{series_display_name} #{book.series_index}"
+        if book.series_index is not None
+        else series_display_name
+    )
+    payload = {
+        "tags": ["Magic: The Gathering", "Fantasy", book.name],
+        "genres": ["Fantasy"],
+        "title": book.name,
+        "authors": book.authors,
+        "narrators": ["Wizards of the Coast"],
+        "series": [series_entry],
+        "publisher": "Wizards of the Coast",
+        "publishedYear": year,
+        "language": "en",
+        "description": _build_audiobook_description(book),
+    }
+    tmp = dest_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, dest_path)
 
 
 def _file_sha256(path: Path) -> str:
@@ -426,6 +507,7 @@ def build_m4b_for_set(
         _atomic_copy(tmp_m4b, final_m4b)
         if cover_file is not None:
             _atomic_copy(cover_file, book_dir / "cover.jpg")
+        _write_abs_metadata_json(book_dir / "metadata.json", book=book)
 
     return final_m4b
 
