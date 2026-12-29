@@ -12,6 +12,7 @@
         pkgs = nixpkgs.legacyPackages.${system};
         python = pkgs.python3.withPackages (ps: with ps; [
           pytest
+          pillow
         ]);
       in
       {
@@ -20,6 +21,7 @@
             python
             git
             ffmpeg-headless
+            dejavu_fonts
           ];
 
           PYTHONPATH = "src";

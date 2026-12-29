@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import urllib.request
@@ -16,14 +17,15 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mtg_stories.cover import generate_audiobook_cover
 from mtg_stories.epub import _sanitize_filename
 from mtg_stories.parser import StorySet, discover_sets, parse_story_file
 
 DEFAULT_RSS_URL = "https://feeds.transistor.fm/the-magic-the-gathering-story-podcast"
-AUDIO_FORMAT_VERSION = "1"
+AUDIO_FORMAT_VERSION = "2"
 ITUNES_NS = {"itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd"}
 
-# Non-story podcast extras (recaps, MagicCon panels, promo behind-the-scenes, recaps)
+# Non-story podcast extras (recaps, MagicCon panels, promo behind-the-scenes)
 EXTRA_TITLE_RE = re.compile(
     r"\b("
     r"recap|magiccon|story so far|making a promo|best of the|"
@@ -65,6 +67,7 @@ class AudiobookSet:
     authors: list[str]
     episodes: list[AudioEpisode] = field(default_factory=list)
     cover_url: str | None = None
+    story_artwork_path: Path | None = None
 
 
 def _normalize_set_key(name: str) -> str:
@@ -92,21 +95,26 @@ def _parse_pub_date(raw: str | None) -> dt.date | None:
         return None
 
 
-def _build_upstream_index(upstream_dir: Path | None) -> dict[str, tuple[int, str, list[str]]]:
-    """Map normalized set name -> (series_index, canonical_name, authors) from upstream .typ files."""
+def _build_upstream_index(
+    upstream_dir: Path | None,
+) -> dict[str, tuple[int, str, list[str], Path | None]]:
+    """Map normalized set name -> (series_index, canonical_name, authors, lead_artwork_path)."""
     if not upstream_dir or not upstream_dir.exists():
         return {}
-    mapping: dict[str, tuple[int, str, list[str]]] = {}
+    mapping: dict[str, tuple[int, str, list[str], Path | None]] = {}
     sets: list[StorySet] = discover_sets(upstream_dir)
     for s in sets:
         authors: list[str] = []
+        lead_art: Path | None = None
         for ep_path in s.episode_paths:
-            doc = parse_story_file(ep_path, include_images=False)
+            doc = parse_story_file(ep_path, include_images=(lead_art is None))
             if doc.author:
                 a = doc.author.strip()
                 if a and a not in authors:
                     authors.append(a)
-        mapping[_normalize_set_key(s.name)] = (s.index, s.name, authors)
+            if lead_art is None and doc.images:
+                lead_art = doc.images[0].source_path
+        mapping[_normalize_set_key(s.name)] = (s.index, s.name, authors, lead_art)
     return mapping
 
 
@@ -171,11 +179,12 @@ def parse_rss_audiobooks(
         eps = grouped[prefix]
         norm = _normalize_set_key(prefix)
         if norm in upstream_map:
-            series_index, canonical_name, authors = upstream_map[norm]
+            series_index, canonical_name, authors, lead_art = upstream_map[norm]
         else:
             series_index = None
             canonical_name = prefix
             authors = []
+            lead_art = None
         if not authors:
             authors = ["Wizards of the Coast"]
 
@@ -187,6 +196,7 @@ def parse_rss_audiobooks(
                 authors=authors,
                 episodes=eps,
                 cover_url=cover_url,
+                story_artwork_path=lead_art,
             )
         )
 
@@ -268,10 +278,27 @@ def _write_ffmetadata(
     meta_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(65536):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _fingerprint_audiobook(book: AudiobookSet, *, include_extras: bool) -> str:
+    """Hash everything that affects the output .m4b (episodes, upstream index/authors, cover source).
+
+    If the podcast publishes a set before polarkac/MTG-Stories adds it, the fingerprint changes
+    automatically once GitHub catches up with series_index, real authors, and story artwork.
+    """
     h = hashlib.sha256()
     h.update(f"audio_v={AUDIO_FORMAT_VERSION};extras={include_extras}\n".encode("utf-8"))
     h.update(f"name={book.name};idx={book.series_index};authors={book.authors}\n".encode("utf-8"))
+    if book.story_artwork_path and book.story_artwork_path.exists():
+        h.update(f"art={_file_sha256(book.story_artwork_path)}\n".encode("utf-8"))
+    else:
+        h.update(f"rss_cover={book.cover_url or ''}\n".encode("utf-8"))
     for ep in book.episodes:
         h.update(f"{ep.guid}|{ep.chapter_title}|{ep.audio_url}\n".encode("utf-8"))
     return h.hexdigest()
@@ -296,6 +323,14 @@ def _save_state(state_path: Path, state: dict[str, dict[str, str]]) -> None:
     os.replace(tmp, state_path)
 
 
+def _atomic_copy(src: Path, dst: Path) -> None:
+    """Copy src to dst on a potentially different filesystem via a hidden temp file + rename."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dst = dst.parent / f".{dst.name}.tmp"
+    shutil.copyfile(src, tmp_dst)
+    os.replace(tmp_dst, dst)
+
+
 def build_m4b_for_set(
     book: AudiobookSet,
     dest_root: Path,
@@ -303,7 +338,7 @@ def build_m4b_for_set(
     series_name: str = "Magic The Gathering Story",
     bitrate: str = "96k",
 ) -> Path:
-    """Download episodes, concatenate with chapter markers & cover art, and write .m4b atomically."""
+    """Download episodes, generate story-artwork cover, encode .m4b in /tmp, and place atomically."""
     safe_name = _sanitize_filename(book.name)
     folder_label = (
         f"{book.series_index:03d} - {safe_name}" if book.series_index is not None else safe_name
@@ -312,7 +347,8 @@ def build_m4b_for_set(
     book_dir.mkdir(parents=True, exist_ok=True)
     final_m4b = book_dir / f"{folder_label}.m4b"
 
-    with tempfile.TemporaryDirectory(prefix=".mtg-audio-", dir=book_dir) as tmp_str:
+    # Work in local /tmp so downloads and ffmpeg encoding avoid NAS network I/O
+    with tempfile.TemporaryDirectory(prefix="mtg-audio-") as tmp_str:
         tmp_dir = Path(tmp_str)
         concat_lines: list[str] = []
         chapters: list[tuple[str, int, int]] = []
@@ -333,7 +369,15 @@ def build_m4b_for_set(
         _write_ffmetadata(meta_file, book=book, series_name=series_name, chapters=chapters)
 
         cover_file: Path | None = None
-        if book.cover_url:
+        if book.story_artwork_path and book.story_artwork_path.exists():
+            cover_file = generate_audiobook_cover(
+                source_image=book.story_artwork_path,
+                output_path=tmp_dir / "cover.jpg",
+                title=book.name,
+                authors=book.authors,
+                series_index=book.series_index,
+            )
+        elif book.cover_url:
             try:
                 cand = tmp_dir / "cover.jpg"
                 _download_file(book.cover_url, cand)
@@ -379,9 +423,9 @@ def build_m4b_for_set(
         )
         subprocess.run(cmd, check=True)
 
-        os.replace(tmp_m4b, final_m4b)
+        _atomic_copy(tmp_m4b, final_m4b)
         if cover_file is not None:
-            os.replace(cover_file, book_dir / "cover.jpg")
+            _atomic_copy(cover_file, book_dir / "cover.jpg")
 
     return final_m4b
 
@@ -425,31 +469,46 @@ def publish_audiobooks(
     now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     for book in books:
-        key = (
-            f"audio:{book.series_index:03d}"
-            if book.series_index is not None
-            else f"audio:{_normalize_set_key(book.name)}"
-        )
+        # Stable key based on normalized set name so state survives when upstream later assigns a series_index
+        key = f"audio:{_normalize_set_key(book.name)}"
         fp = _fingerprint_audiobook(book, include_extras=include_extras)
-        if not force and state.get(key, {}).get("hash") == fp:
+        prev = state.get(key, {})
+        if not force and prev.get("hash") == fp:
             skipped += 1
             continue
 
         if dry_run:
+            art_src = "story-art" if book.story_artwork_path else "rss-fallback"
             print(
-                f"[dry-run] would build {key} ({book.name}, {len(book.episodes)} ch, authors: {', '.join(book.authors)})"
+                f"[dry-run] would build {key} (idx={book.series_index}, {len(book.episodes)} ch, {art_src}, authors: {', '.join(book.authors)})"
             )
             published += 1
             continue
 
         print(f"[building] {book.name} ({len(book.episodes)} episodes) ...")
         out_path = build_m4b_for_set(book, dest_dir, bitrate=bitrate)
+        new_book_dir_rel = out_path.parent.relative_to(dest_dir).as_posix()
+
+        # If folder moved (e.g. unnumbered -> numbered after upstream caught up), remove old folder
+        old_book_dir_rel = prev.get("book_dir")
+        if old_book_dir_rel and old_book_dir_rel != new_book_dir_rel:
+            old_dir = (dest_dir / old_book_dir_rel).resolve()
+            if old_dir.exists() and dest_dir.resolve() in old_dir.parents:
+                shutil.rmtree(old_dir, ignore_errors=True)
+                print(f"[cleanup] removed superseded folder {old_book_dir_rel}")
+
+        # Remove any legacy numeric-keyed state entry (v1 format) for this set
+        if book.series_index is not None:
+            state.pop(f"audio:{book.series_index:03d}", None)
+
         size_mb = out_path.stat().st_size / (1024 * 1024)
         print(f"[published] {out_path.name} ({len(book.episodes)} ch, {size_mb:.1f} MB)")
         state[key] = {
             "name": book.name,
+            "series_index": "" if book.series_index is None else str(book.series_index),
             "hash": fp,
             "file": out_path.name,
+            "book_dir": new_book_dir_rel,
             "episodes": str(len(book.episodes)),
             "published_at": now_iso,
         }

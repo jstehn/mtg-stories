@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Convert polarkac/MTG-Stories Typst sources into Calibre-ready EPUBs"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["Pillow>=10.0"]
 
 [project.scripts]
 mtg-stories = "mtg_stories.cli:main"

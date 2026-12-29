@@ -12,6 +12,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from mtg_stories.cover import generate_epub_cover_bytes
 from mtg_stories.parser import ImageRef, PlaneswalkersGuide, StoryDocument, StorySet, parse_story_file
 
 EPUB_UUID_NAMESPACE = uuid.UUID("7f3b5c42-4c1a-4b92-a38f-1d9e0f5b2a11")
@@ -290,16 +291,24 @@ def _build_epub_archive(
         ch_xhtml = _wrap_xhtml(doc.title, chapter_body)
         chapters.append((ch_id, ch_href, doc.title, ch_xhtml))
 
-    cover_img: _EmbeddedImage | None = (
-        embedded_images[0] if (include_images and embedded_images) else None
-    )
+    # Generate a crisp 2:3 portrait cover with title/series/authors (when images enabled)
+    cover_bytes: bytes | None = None
+    if include_images:
+        lead_art = embedded_images[0].source_path if embedded_images else None
+        cover_bytes = generate_epub_cover_bytes(
+            source_image=lead_art,
+            title=book_title,
+            authors=authors,
+            series_name=series_name,
+            series_index=series_index,
+        )
 
     # Cover page (when cover image is available)
     cover_xhtml: str | None = None
-    if cover_img is not None:
+    if cover_bytes is not None:
         cover_xhtml = _wrap_xhtml(
             f"{book_title} — Cover",
-            f'<div class="cover-page"><img src="{cover_img.href}" alt="{html.escape(book_title)}"/></div>',
+            f'<div class="cover-page"><img src="images/cover.jpg" alt="{html.escape(book_title)}"/></div>',
         )
 
     # Title page
@@ -384,11 +393,7 @@ def _build_epub_archive(
     subject_lines = [
         f"    <dc:subject>{html.escape(s)}</dc:subject>" for s in subjects
     ]
-    cover_meta = (
-        f'    <meta name="cover" content="{cover_img.item_id}"/>\n'
-        if cover_img is not None
-        else ""
-    )
+    cover_meta = '    <meta name="cover" content="cover-img"/>\n' if cover_bytes is not None else ""
 
     manifest_lines = [
         '    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
@@ -400,14 +405,16 @@ def _build_epub_archive(
         manifest_lines.append(
             '    <item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml"/>'
         )
+        manifest_lines.append(
+            '    <item id="cover-img" href="images/cover.jpg" media-type="image/jpeg" properties="cover-image"/>'
+        )
     for ch_id, ch_href, _, _ in chapters:
         manifest_lines.append(
             f'    <item id="{ch_id}" href="{ch_href}" media-type="application/xhtml+xml"/>'
         )
     for emb in embedded_images:
-        props = ' properties="cover-image"' if (cover_img and emb.item_id == cover_img.item_id) else ""
         manifest_lines.append(
-            f'    <item id="{emb.item_id}" href="{emb.href}" media-type="{emb.media_type}"{props}/>'
+            f'    <item id="{emb.item_id}" href="{emb.href}" media-type="{emb.media_type}"/>'
         )
 
     spine_lines: list[str] = []
@@ -468,6 +475,8 @@ def _build_epub_archive(
         zf.writestr("OEBPS/title.xhtml", title_xhtml, compress_type=zipfile.ZIP_DEFLATED)
         if cover_xhtml is not None:
             zf.writestr("OEBPS/cover.xhtml", cover_xhtml, compress_type=zipfile.ZIP_DEFLATED)
+        if cover_bytes is not None:
+            zf.writestr("OEBPS/images/cover.jpg", cover_bytes, compress_type=zipfile.ZIP_STORED)
         for _, ch_href, _, ch_xhtml in chapters:
             zf.writestr(f"OEBPS/{ch_href}", ch_xhtml, compress_type=zipfile.ZIP_DEFLATED)
         for emb in embedded_images:

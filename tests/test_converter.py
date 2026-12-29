@@ -11,10 +11,12 @@ from mtg_stories.parser import StorySet, parse_story_file
 
 
 def test_parse_story_markup_and_metadata(tmp_path: Path) -> None:
+    from PIL import Image
+
     img_dir = tmp_path / "001_Sample"
     img_dir.mkdir()
     img_file = img_dir / "01.jpg"
-    img_file.write_bytes(b"\xff\xd8\xff\xe0dummyjpeg")
+    Image.new("RGB", (800, 450), color=(30, 60, 90)).save(img_file, format="JPEG")
 
     typ_file = tmp_path / "001_Sample.typ"
     typ_file.write_text(
@@ -175,3 +177,89 @@ def test_parse_rss_audiobooks_and_author_enrichment(tmp_path: Path) -> None:
     assert len(b.episodes) == 1
     assert b.episodes[0].chapter_title == "Ghosts of Our Past"
     assert b.cover_url == "https://example.com/ep.jpg"
+
+
+def test_cover_generator_and_async_state_upgrade(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from mtg_stories import audio as audio_mod
+    from mtg_stories.cover import generate_audiobook_cover
+
+    # Create a real synthetic landscape artwork image
+    art_src = tmp_path / "art.jpg"
+    Image.new("RGB", (1920, 1080), color=(40, 70, 110)).save(art_src, format="JPEG")
+
+    cover_out = tmp_path / "cover.jpg"
+    generate_audiobook_cover(
+        source_image=art_src,
+        output_path=cover_out,
+        title="March of the Machine: The Aftermath",
+        authors=["Grace P. Fong", "Emily Teng"],
+        series_index=52,
+    )
+    with Image.open(cover_out) as cov:
+        assert cov.size == (1400, 1400)
+        assert cov.format == "JPEG"
+
+    # Simulate async upstream lag:
+    # Run 1: Podcast has "Future Set" before upstream GitHub repo adds it
+    rss_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>The Magic Story Podcast</title>
+    <item>
+      <title>Future Set | #200: Episode 1</title>
+      <guid>g-200</guid>
+      <enclosure url="https://example.com/200.mp3" type="audio/mpeg"/>
+    </item>
+  </channel>
+</rss>
+"""
+    monkeypatch.setattr(audio_mod, "fetch_rss", lambda _url: rss_xml)
+
+    def fake_build(book, dest_root: Path, **_kwargs) -> Path:
+        label = f"{book.series_index:03d} - {book.name}" if book.series_index else book.name
+        d = dest_root / "Wizards of the Coast" / "Magic The Gathering Story" / label
+        d.mkdir(parents=True, exist_ok=True)
+        out = d / f"{label}.m4b"
+        out.write_bytes(b"fake-m4b")
+        return out
+
+    monkeypatch.setattr(audio_mod, "build_m4b_for_set", fake_build)
+
+    upstream = tmp_path / "upstream"
+    (upstream / "stories").mkdir(parents=True)
+    dest = tmp_path / "audiobooks"
+    state = tmp_path / "state.json"
+
+    # Week 1: no upstream match -> builds unnumbered folder
+    pub, skip = audio_mod.publish_audiobooks(dest_dir=dest, state_path=state, upstream_dir=upstream)
+    assert (pub, skip) == (1, 0)
+    old_dir = dest / "Wizards of the Coast" / "Magic The Gathering Story" / "Future Set"
+    assert (old_dir / "Future Set.m4b").exists()
+
+    # Week 1b: nothing changed -> skipped
+    pub, skip = audio_mod.publish_audiobooks(dest_dir=dest, state_path=state, upstream_dir=upstream)
+    assert (pub, skip) == (0, 1)
+
+    # Week 2: upstream GitHub repo adds set 065 with real author + artwork
+    set_dir = upstream / "stories" / "065 - Future Set"
+    ep_img_dir = set_dir / "001_Ep1"
+    ep_img_dir.mkdir(parents=True)
+    Image.new("RGB", (800, 600), color=(90, 30, 50)).save(ep_img_dir / "01.jpg", format="JPEG")
+    (set_dir / "001_Ep1.typ").write_text(
+        '#show: doc => conf("Ep 1", set_name: "Future Set", author: "Real Author", doc)\n'
+        '#figure(image("001_Ep1/01.jpg"), caption: [], supplement: none, numbering: none)\n'
+        "Story text.\n",
+        encoding="utf-8",
+    )
+    (upstream / "stories" / "065_Future Set.typ").write_text(
+        '#show: doc => conf("Future Set", doc)\n#include "./065 - Future Set/001_Ep1.typ"\n',
+        encoding="utf-8",
+    )
+
+    pub, skip = audio_mod.publish_audiobooks(dest_dir=dest, state_path=state, upstream_dir=upstream)
+    assert (pub, skip) == (1, 0)
+    new_dir = dest / "Wizards of the Coast" / "Magic The Gathering Story" / "065 - Future Set"
+    assert (new_dir / "065 - Future Set.m4b").exists()
+    assert not old_dir.exists()  # Old unnumbered folder cleaned up automatically!

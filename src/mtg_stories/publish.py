@@ -14,7 +14,7 @@ from mtg_stories.epub import build_guide_epub, build_set_epub
 from mtg_stories.parser import PlaneswalkersGuide, StorySet, discover_guides, discover_sets
 
 # Bump this if EPUB layout/metadata changes and you want all books rebuilt on next publish.
-FORMAT_VERSION = "1"
+FORMAT_VERSION = "2"
 
 
 def _hash_file_into(h: hashlib._Hash, path: Path) -> None:
