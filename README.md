@@ -64,14 +64,17 @@ python -m mtg_stories publish --sync --dest /path/to/calibre-ingest --state stat
 python -m mtg_stories publish --dest /path/to/calibre-ingest --state state.json --dry-run
 ```
 
-### 5. Build chaptered `.m4b` audiobooks for Audiobookshelf
+### 5. Build audiobooks for Audiobookshelf (`mp3` folder or `.m4b`)
 
-Fetches official audio readings from *The Magic Story Podcast* RSS feed, matches each set against `upstream/` for chronological numbering and story authors, filters out recap/panel extras by default, and compiles one chaptered `.m4b` per set (requires `ffmpeg`):
+Fetches official audio readings from *The Magic Story Podcast* RSS feed, matches each set against `upstream/` for chronological numbering, story authors, and story-artwork covers, filters out recap/panel extras by default, and writes one audiobook per set (`mp3` folder with stream-copied ID3 tags + `cover.jpg` + `metadata.json` by default, or single-file `.m4b` via `--format m4b` / `MTG_STORIES_AUDIO_FORMAT=m4b`):
 
 ```bash
 python -m mtg_stories audiobooks --dest /path/to/audiobooks --state state.json
 
-# Preview without downloading/encoding
+# Optional: encode single chaptered .m4b files instead
+python -m mtg_stories audiobooks --dest /path/to/audiobooks --state state.json --format m4b
+
+# Preview without downloading
 python -m mtg_stories audiobooks --dest /path/to/audiobooks --state state.json --dry-run
 ```
 

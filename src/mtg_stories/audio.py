@@ -23,7 +23,8 @@ from mtg_stories.epub import _sanitize_filename
 from mtg_stories.parser import StorySet, discover_sets, parse_story_file
 
 DEFAULT_RSS_URL = "https://feeds.transistor.fm/the-magic-the-gathering-story-podcast"
-AUDIO_FORMAT_VERSION = "3"
+AUDIO_FORMAT_VERSION = "4"
+VALID_AUDIO_FORMATS = ("mp3", "m4b")
 ITUNES_NS = {"itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd"}
 
 # Non-story podcast extras (recaps, MagicCon panels, promo behind-the-scenes)
@@ -367,14 +368,21 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _fingerprint_audiobook(book: AudiobookSet, *, include_extras: bool) -> str:
-    """Hash everything that affects the output .m4b (episodes, upstream index/authors, cover source).
+def _fingerprint_audiobook(
+    book: AudiobookSet,
+    *,
+    include_extras: bool,
+    audio_format: str = "mp3",
+) -> str:
+    """Hash everything that affects the output audiobook (episodes, upstream index/authors, cover, format).
 
     If the podcast publishes a set before polarkac/MTG-Stories adds it, the fingerprint changes
     automatically once GitHub catches up with series_index, real authors, and story artwork.
     """
     h = hashlib.sha256()
-    h.update(f"audio_v={AUDIO_FORMAT_VERSION};extras={include_extras}\n".encode("utf-8"))
+    h.update(
+        f"audio_v={AUDIO_FORMAT_VERSION};fmt={audio_format};extras={include_extras}\n".encode("utf-8")
+    )
     h.update(f"name={book.name};idx={book.series_index};authors={book.authors}\n".encode("utf-8"))
     if book.story_artwork_path and book.story_artwork_path.exists():
         h.update(f"art={_file_sha256(book.story_artwork_path)}\n".encode("utf-8"))
@@ -410,6 +418,111 @@ def _atomic_copy(src: Path, dst: Path) -> None:
     tmp_dst = dst.parent / f".{dst.name}.tmp"
     shutil.copyfile(src, tmp_dst)
     os.replace(tmp_dst, dst)
+
+
+def _prepare_cover(book: AudiobookSet, tmp_dir: Path) -> Path | None:
+    if book.story_artwork_path and book.story_artwork_path.exists():
+        return generate_audiobook_cover(
+            source_image=book.story_artwork_path,
+            output_path=tmp_dir / "cover.jpg",
+            title=book.name,
+            authors=book.authors,
+            series_index=book.series_index,
+        )
+    if book.cover_url:
+        try:
+            cand = tmp_dir / "cover.jpg"
+            _download_file(book.cover_url, cand)
+            if cand.stat().st_size > 0:
+                return cand
+        except OSError:
+            return None
+    return None
+
+
+def build_mp3_folder_for_set(
+    book: AudiobookSet,
+    dest_root: Path,
+    *,
+    series_name: str = "Magic The Gathering Story",
+) -> Path:
+    """Download episode MP3s, stream-copy ID3 tags + cover (no re-encoding), and write metadata.json."""
+    safe_name = _sanitize_filename(book.name)
+    folder_label = (
+        f"{book.series_index:03d} - {safe_name}" if book.series_index is not None else safe_name
+    )
+    book_dir = dest_root / "Wizards of the Coast" / series_name / folder_label
+    book_dir.mkdir(parents=True, exist_ok=True)
+
+    dates = [e.pub_date for e in book.episodes if e.pub_date is not None]
+    year = str(min(dates).year) if dates else str(dt.date.today().year)
+    authors_str = ", ".join(book.authors)
+    description = _build_audiobook_description(book)
+    total = len(book.episodes)
+
+    with tempfile.TemporaryDirectory(prefix="mtg-audio-") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        cover_file = _prepare_cover(book, tmp_dir)
+
+        expected_files: set[str] = set()
+        for i, ep in enumerate(book.episodes, start=1):
+            ch_safe = _sanitize_filename(ep.chapter_title)
+            mp3_name = f"{i:02d} - {ch_safe}.mp3"
+            expected_files.add(mp3_name)
+            final_mp3 = book_dir / mp3_name
+
+            raw_mp3 = tmp_dir / f"raw_{i:03d}.mp3"
+            _download_file(ep.audio_url, raw_mp3)
+
+            tagged_mp3 = tmp_dir / f"tagged_{i:03d}.mp3"
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(raw_mp3)]
+            if cover_file is not None:
+                cmd.extend(["-i", str(cover_file), "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v:0", "attached_pic"])
+            else:
+                cmd.extend(["-map", "0:a"])
+
+            cmd.extend(
+                [
+                    "-c:a",
+                    "copy",
+                    "-id3v2_version",
+                    "3",
+                    "-metadata",
+                    f"title={ep.chapter_title}",
+                    "-metadata",
+                    f"album={book.name}",
+                    "-metadata",
+                    f"artist={authors_str}",
+                    "-metadata",
+                    f"album_artist={authors_str}",
+                    "-metadata",
+                    "publisher=Wizards of the Coast",
+                    "-metadata",
+                    f"track={i}/{total}",
+                    "-metadata",
+                    f"date={year}",
+                    "-metadata",
+                    "genre=Fantasy",
+                    "-metadata",
+                    f"comment={description}",
+                    str(tagged_mp3),
+                ]
+            )
+            subprocess.run(cmd, check=True)
+            _atomic_copy(tagged_mp3, final_mp3)
+
+        # Clean up any leftover .m4b or renamed .mp3 files from prior format/versions
+        for existing in book_dir.iterdir():
+            if existing.suffix.lower() == ".m4b":
+                existing.unlink(missing_ok=True)
+            elif existing.suffix.lower() == ".mp3" and existing.name not in expected_files:
+                existing.unlink(missing_ok=True)
+
+        if cover_file is not None:
+            _atomic_copy(cover_file, book_dir / "cover.jpg")
+        _write_abs_metadata_json(book_dir / "metadata.json", book=book)
+
+    return book_dir
 
 
 def build_m4b_for_set(
@@ -449,23 +562,7 @@ def build_m4b_for_set(
         meta_file = tmp_dir / "ffmetadata.txt"
         _write_ffmetadata(meta_file, book=book, series_name=series_name, chapters=chapters)
 
-        cover_file: Path | None = None
-        if book.story_artwork_path and book.story_artwork_path.exists():
-            cover_file = generate_audiobook_cover(
-                source_image=book.story_artwork_path,
-                output_path=tmp_dir / "cover.jpg",
-                title=book.name,
-                authors=book.authors,
-                series_index=book.series_index,
-            )
-        elif book.cover_url:
-            try:
-                cand = tmp_dir / "cover.jpg"
-                _download_file(book.cover_url, cand)
-                if cand.stat().st_size > 0:
-                    cover_file = cand
-            except OSError:
-                cover_file = None
+        cover_file = _prepare_cover(book, tmp_dir)
 
         tmp_m4b = tmp_dir / f"{folder_label}.m4b"
         cmd = [
@@ -505,6 +602,9 @@ def build_m4b_for_set(
         subprocess.run(cmd, check=True)
 
         _atomic_copy(tmp_m4b, final_m4b)
+        # Clean up any leftover .mp3 files if switching from mp3 -> m4b
+        for existing in book_dir.glob("*.mp3"):
+            existing.unlink(missing_ok=True)
         if cover_file is not None:
             _atomic_copy(cover_file, book_dir / "cover.jpg")
         _write_abs_metadata_json(book_dir / "metadata.json", book=book)
@@ -520,11 +620,15 @@ def publish_audiobooks(
     rss_url: str = DEFAULT_RSS_URL,
     include_extras: bool = False,
     set_filters: list[str] | None = None,
+    audio_format: str = "mp3",
     bitrate: str = "96k",
     force: bool = False,
     dry_run: bool = False,
 ) -> tuple[int, int]:
-    """Fetch RSS and build only new/changed .m4b audiobooks into dest_dir."""
+    """Fetch RSS and build only new/changed audiobooks (mp3 folder or m4b) into dest_dir."""
+    if audio_format not in VALID_AUDIO_FORMATS:
+        raise ValueError(f"Unsupported audio_format {audio_format!r}; expected one of {VALID_AUDIO_FORMATS}")
+
     xml_bytes = fetch_rss(rss_url)
     books = parse_rss_audiobooks(
         xml_bytes,
@@ -553,7 +657,9 @@ def publish_audiobooks(
     for book in books:
         # Stable key based on normalized set name so state survives when upstream later assigns a series_index
         key = f"audio:{_normalize_set_key(book.name)}"
-        fp = _fingerprint_audiobook(book, include_extras=include_extras)
+        fp = _fingerprint_audiobook(
+            book, include_extras=include_extras, audio_format=audio_format
+        )
         prev = state.get(key, {})
         if not force and prev.get("hash") == fp:
             skipped += 1
@@ -562,14 +668,23 @@ def publish_audiobooks(
         if dry_run:
             art_src = "story-art" if book.story_artwork_path else "rss-fallback"
             print(
-                f"[dry-run] would build {key} (idx={book.series_index}, {len(book.episodes)} ch, {art_src}, authors: {', '.join(book.authors)})"
+                f"[dry-run] would build {key} ({audio_format}, idx={book.series_index}, {len(book.episodes)} ch, {art_src}, authors: {', '.join(book.authors)})"
             )
             published += 1
             continue
 
-        print(f"[building] {book.name} ({len(book.episodes)} episodes) ...")
-        out_path = build_m4b_for_set(book, dest_dir, bitrate=bitrate)
-        new_book_dir_rel = out_path.parent.relative_to(dest_dir).as_posix()
+        print(f"[building] {book.name} ({len(book.episodes)} episodes, {audio_format}) ...")
+        if audio_format == "m4b":
+            out_path = build_m4b_for_set(book, dest_dir, bitrate=bitrate)
+            book_dir = out_path.parent
+            total_bytes = out_path.stat().st_size
+            label = out_path.name
+        else:
+            book_dir = build_mp3_folder_for_set(book, dest_dir)
+            total_bytes = sum(p.stat().st_size for p in book_dir.glob("*.mp3"))
+            label = f"{book_dir.name}/"
+
+        new_book_dir_rel = book_dir.relative_to(dest_dir).as_posix()
 
         # If folder moved (e.g. unnumbered -> numbered after upstream caught up), remove old folder
         old_book_dir_rel = prev.get("book_dir")
@@ -583,13 +698,14 @@ def publish_audiobooks(
         if book.series_index is not None:
             state.pop(f"audio:{book.series_index:03d}", None)
 
-        size_mb = out_path.stat().st_size / (1024 * 1024)
-        print(f"[published] {out_path.name} ({len(book.episodes)} ch, {size_mb:.1f} MB)")
+        size_mb = total_bytes / (1024 * 1024)
+        print(f"[published] {label} ({len(book.episodes)} ch, {size_mb:.1f} MB)")
         state[key] = {
             "name": book.name,
+            "format": audio_format,
             "series_index": "" if book.series_index is None else str(book.series_index),
             "hash": fp,
-            "file": out_path.name,
+            "file": label,
             "book_dir": new_book_dir_rel,
             "episodes": str(len(book.episodes)),
             "published_at": now_iso,

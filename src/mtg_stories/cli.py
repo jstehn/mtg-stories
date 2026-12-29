@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
-from mtg_stories.audio import DEFAULT_RSS_URL, publish_audiobooks
+from mtg_stories.audio import DEFAULT_RSS_URL, VALID_AUDIO_FORMATS, publish_audiobooks
 from mtg_stories.epub import build_guide_epub, build_set_epub
 from mtg_stories.parser import discover_guides, discover_sets
 from mtg_stories.publish import publish_changed
@@ -112,6 +113,7 @@ def _cmd_audiobooks(args: argparse.Namespace) -> int:
         rss_url=args.rss_url,
         include_extras=args.include_extras,
         set_filters=args.set,
+        audio_format=args.format,
         bitrate=args.bitrate,
         force=args.force,
         dry_run=args.dry_run,
@@ -214,7 +216,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_aud = sub.add_parser(
         "audiobooks",
-        help="Fetch official WotC Magic Story Podcast RSS and build chaptered .m4b audiobooks per set",
+        help="Fetch official WotC Magic Story Podcast RSS and build audiobooks per set (mp3 folder or m4b)",
     )
     p_aud.add_argument(
         "--dest",
@@ -225,6 +227,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--state",
         default="state.json",
         help="Path to JSON state file tracking published hashes (default: ./state.json)",
+    )
+    p_aud.add_argument(
+        "--format",
+        choices=VALID_AUDIO_FORMATS,
+        default=os.environ.get("MTG_STORIES_AUDIO_FORMAT", "mp3").lower(),
+        help="Output format: 'mp3' (fast stream-copy folder per set, default) or 'm4b' (single AAC file). Also configurable via MTG_STORIES_AUDIO_FORMAT.",
     )
     p_aud.add_argument(
         "--rss-url",

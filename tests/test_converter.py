@@ -217,15 +217,14 @@ def test_cover_generator_and_async_state_upgrade(tmp_path: Path, monkeypatch) ->
 """
     monkeypatch.setattr(audio_mod, "fetch_rss", lambda _url: rss_xml)
 
-    def fake_build(book, dest_root: Path, **_kwargs) -> Path:
+    def fake_build_mp3(book, dest_root: Path, **_kwargs) -> Path:
         label = f"{book.series_index:03d} - {book.name}" if book.series_index else book.name
         d = dest_root / "Wizards of the Coast" / "Magic The Gathering Story" / label
         d.mkdir(parents=True, exist_ok=True)
-        out = d / f"{label}.m4b"
-        out.write_bytes(b"fake-m4b")
-        return out
+        (d / "01 - Episode 1.mp3").write_bytes(b"fake-mp3")
+        return d
 
-    monkeypatch.setattr(audio_mod, "build_m4b_for_set", fake_build)
+    monkeypatch.setattr(audio_mod, "build_mp3_folder_for_set", fake_build_mp3)
 
     upstream = tmp_path / "upstream"
     (upstream / "stories").mkdir(parents=True)
@@ -236,7 +235,7 @@ def test_cover_generator_and_async_state_upgrade(tmp_path: Path, monkeypatch) ->
     pub, skip = audio_mod.publish_audiobooks(dest_dir=dest, state_path=state, upstream_dir=upstream)
     assert (pub, skip) == (1, 0)
     old_dir = dest / "Wizards of the Coast" / "Magic The Gathering Story" / "Future Set"
-    assert (old_dir / "Future Set.m4b").exists()
+    assert (old_dir / "01 - Episode 1.mp3").exists()
 
     # Week 1b: nothing changed -> skipped
     pub, skip = audio_mod.publish_audiobooks(dest_dir=dest, state_path=state, upstream_dir=upstream)
@@ -261,5 +260,5 @@ def test_cover_generator_and_async_state_upgrade(tmp_path: Path, monkeypatch) ->
     pub, skip = audio_mod.publish_audiobooks(dest_dir=dest, state_path=state, upstream_dir=upstream)
     assert (pub, skip) == (1, 0)
     new_dir = dest / "Wizards of the Coast" / "Magic The Gathering Story" / "065 - Future Set"
-    assert (new_dir / "065 - Future Set.m4b").exists()
+    assert (new_dir / "01 - Episode 1.mp3").exists()
     assert not old_dir.exists()  # Old unnumbered folder cleaned up automatically!
